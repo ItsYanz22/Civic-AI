@@ -7,87 +7,120 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   
-  const [isListening, setIsListening] = useState(false)
+  const [isRecording, setIsRecording] = useState(false)
   const [speechError, setSpeechError] = useState('')
-  const recognitionRef = useRef(null)
+  const [synthesizingIds, setSynthesizingIds] = useState(new Set())
+  
+  const mediaRecorderRef = useRef(null)
+  const audioChunksRef = useRef([])
 
-  // Initialize SpeechRecognition if available
+  // Show a warning if we are not in a secure context (which blocks the mic)
   useEffect(() => {
-    // Show a warning if we are not in a secure context (which blocks the mic)
     if (window.isSecureContext === false && window.location.hostname !== 'localhost') {
       setSpeechError('Warning: Microphone requires a secure HTTPS context.')
     }
-
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
-    if (SpeechRecognition) {
-      const recognition = new SpeechRecognition()
-      recognition.continuous = false
-      recognition.interimResults = true
-      
-      recognition.onstart = () => {
-        setIsListening(true)
-        setSpeechError('')
-      }
-      
-      recognition.onresult = (event) => {
-        let finalTranscript = ''
-        for (let i = event.resultIndex; i < event.results.length; ++i) {
-          if (event.results[i].isFinal) {
-            finalTranscript += event.results[i][0].transcript
-          }
-        }
-        if (finalTranscript) {
-          setInput(prev => prev + ' ' + finalTranscript.trim())
-        }
-      }
-      
-      recognition.onerror = (event) => {
-        // Expose the literal event.error string so it's easy to debug
-        setSpeechError(`Error: ${event.error}`)
-        setIsListening(false)
-      }
-      
-      recognition.onend = () => {
-        setIsListening(false)
-      }
-      
-      recognitionRef.current = recognition
-    }
   }, [])
 
-  const toggleListen = () => {
-    if (isListening) {
-      recognitionRef.current?.stop()
-    } else {
-      setSpeechError('')
-      // Try to set language for recognition to match current context if possible
-      if (recognitionRef.current) {
-        recognitionRef.current.lang = currentLanguage === 'English' ? 'en-US' : (currentLanguage === 'Hindi' ? 'hi-IN' : 'en-US')
-        try {
-          recognitionRef.current.start()
-        } catch (err) {
-          console.warn("Speech recognition error:", err)
+  const startRecording = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const mediaRecorder = new MediaRecorder(stream)
+      mediaRecorderRef.current = mediaRecorder
+      audioChunksRef.current = []
+
+      mediaRecorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data)
         }
-      } else {
-        setSpeechError('Speech recognition not supported in this browser.')
       }
+
+      mediaRecorder.onstop = async () => {
+        stream.getTracks().forEach(track => track.stop())
+        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' })
+        
+        if (audioBlob.size < 100) {
+          setSpeechError('Recording too short or empty.')
+          return
+        }
+
+        setSpeechError('')
+        const formData = new FormData()
+        formData.append('file', audioBlob, 'voice.webm')
+        formData.append('language', currentLanguage)
+
+        try {
+          const res = await fetch('/api/v1/speech/transcribe', {
+            method: 'POST',
+            body: formData
+          })
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}))
+            throw new Error(errData?.detail || 'Transcription failed')
+          }
+          const data = await res.json()
+          if (data.text) {
+            setInput(prev => prev + (prev ? ' ' : '') + data.text)
+          }
+        } catch (err) {
+          console.error(err)
+          setSpeechError(err.message)
+        }
+      }
+
+      mediaRecorder.start()
+      setIsRecording(true)
+      setSpeechError('')
+    } catch (err) {
+      console.error(err)
+      setSpeechError(`Error: ${err.message}`)
+      setIsRecording(false)
     }
   }
 
-  const speakText = (text) => {
-    if (!('speechSynthesis' in window)) return
-    
-    window.speechSynthesis.cancel()
-    
-    const utterance = new SpeechSynthesisUtterance(text)
-    const langMap = {
-      'English': 'en-US',
-      'Hindi': 'hi-IN',
-      'Bengali': 'bn-IN',
-      'Odia': 'or-IN'
+  const stopRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      mediaRecorderRef.current.stop()
+      setIsRecording(false)
     }
-    utterance.lang = langMap[currentLanguage] || 'en-US'
-    window.speechSynthesis.speak(utterance)
+  }
+
+  const playSynthesizedSpeech = async (text, idx) => {
+    setSynthesizingIds(prev => {
+      const next = new Set(prev)
+      next.add(idx)
+      return next
+    })
+    
+    try {
+      const res = await fetch('/api/v1/speech/synthesize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, language: currentLanguage })
+      })
+      
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}))
+        throw new Error(errData?.detail || 'Synthesis failed')
+      }
+      
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const audio = new Audio(url)
+      
+      audio.onended = () => {
+        URL.revokeObjectURL(url)
+      }
+      await audio.play()
+    } catch (err) {
+      console.error("Playback error:", err)
+      setSpeechError(`Audio playback error: ${err.message}`)
+    } finally {
+      setSynthesizingIds(prev => {
+        const next = new Set(prev)
+        next.delete(idx)
+        return next
+      })
+    }
   }
 
   const handleSend = async (e) => {
@@ -100,12 +133,13 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
     setLoading(true)
 
     try {
+      // NOTE: Added language field here so Phase 1 updates will receive it
       const res = await fetch('/api/v1/chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ session_id: sessionId, message: userMsg, provider: provider })
+        body: JSON.stringify({ session_id: sessionId, message: userMsg, provider: provider, language: currentLanguage })
       })
 
       if (!res.ok) {
@@ -160,18 +194,19 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
                   m.content
                 )}
                 
-                {/* TTS Listen Button for assistant replies */}
-                {m.role === 'assistant' && ('speechSynthesis' in window) && (
+                {/* Custom TTS Listen Button for assistant replies */}
+                {m.role === 'assistant' && (
                   <button 
-                    onClick={() => speakText(m.content)}
+                    onClick={() => playSynthesizedSpeech(m.content, idx)}
+                    disabled={synthesizingIds.has(idx)}
                     title="Listen aloud"
                     style={{
-                      background: 'none', border: 'none', cursor: 'pointer', padding: '4px',
+                      background: 'none', border: 'none', cursor: synthesizingIds.has(idx) ? 'wait' : 'pointer', padding: '4px',
                       position: 'absolute', right: '-30px', top: '50%', transform: 'translateY(-50%)',
-                      opacity: 0.6
+                      opacity: synthesizingIds.has(idx) ? 0.3 : 0.6
                     }}
                   >
-                    🔊
+                    {synthesizingIds.has(idx) ? '⏳' : '🔊'}
                   </button>
                 )}
               </motion.div>
@@ -205,22 +240,26 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
           disabled={loading}
         />
         
-        {/* Web Speech API Mic Button */}
-        {('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) && (
+        {/* Push-to-Talk Mic Button */}
+        {navigator.mediaDevices && navigator.mediaDevices.getUserMedia && (
           <motion.button
             type="button"
-            whileTap={{ scale: 0.9 }}
-            onClick={toggleListen}
-            className={`mic-btn ${isListening ? 'listening' : ''}`}
-            title="Dictate message"
+            onMouseDown={startRecording}
+            onMouseUp={stopRecording}
+            onMouseLeave={stopRecording}
+            onTouchStart={startRecording}
+            onTouchEnd={stopRecording}
+            className={`mic-btn ${isRecording ? 'listening' : ''}`}
+            title="Hold to dictate message"
             style={{
               width: '40px', height: '40px', borderRadius: '50%', border: 'none', 
-              background: isListening ? '#ef4444' : '#f1f5f9', color: isListening ? 'white' : 'black',
+              background: isRecording ? '#ef4444' : '#f1f5f9', color: isRecording ? 'white' : 'black',
               cursor: 'pointer',
-              display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.2rem'
+              display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.2rem',
+              userSelect: 'none', WebkitUserSelect: 'none'
             }}
           >
-            {isListening ? '🛑' : '🎤'}
+            🎤
           </motion.button>
         )}
 

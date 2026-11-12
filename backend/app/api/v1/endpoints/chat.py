@@ -14,6 +14,7 @@ class ChatRequest(BaseModel):
     session_id: str
     message: str
     provider: str = "gemma-local"
+    language: str = "English"
 
 
 class ChatResponse(BaseModel):

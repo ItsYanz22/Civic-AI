@@ -1,6 +1,7 @@
 import json
 import re
 import httpx
+from datetime import datetime
 from pydantic import BaseModel, ValidationError
 from typing import List, Dict, Any, Optional
 from app.core.logging import get_logger
@@ -26,8 +27,13 @@ async def call_gemma_json(prompt: str, max_retries: int = 2) -> Dict[str, Any]:
     Calls Gemma 4 local Ollama instance and expects a JSON response matching AnalyzeResponseSchema.
     Includes a repair pass and retries.
     """
-    
+    now = datetime.now()
+    current_date_str = now.strftime("%B %d, %Y")
+    current_year = now.year
+
     full_prompt = (
+        f"CURRENT TEMPORAL METRICS: Today is {current_date_str} (Year: {current_year}). "
+        f"Always calculate age and eligibility relative to {current_year}.\n\n"
         f"{prompt}\n\n"
         "You MUST output valid JSON. No markdown formatting block (like ```json), no preamble, no trailing text. "
         "Just the raw JSON object matching this schema:\n"
@@ -74,12 +80,26 @@ async def call_gemma_json(prompt: str, max_retries: int = 2) -> Dict[str, Any]:
 
 async def call_gemma_chat(history: List[Dict[str, str]], new_message: str) -> str:
     """
-    Basic conversational call carrying previous context.
-    We format the history into a prompt since /api/generate doesn't take standard chat history like OpenAI,
-    unless we use /api/chat. We will use /api/chat.
+    Basic conversational call carrying previous context with strict temporal grounding.
     """
-    
-    messages = []
+    now = datetime.now()
+    current_date_str = now.strftime("%B %d, %Y")
+    current_year = now.year
+
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                f"You are CivicAI, a helpful public service assistant.\n"
+                f"CURRENT TEMPORAL METRICS:\n"
+                f"- Today's exact date: {current_date_str}.\n"
+                f"- Current Year: {current_year}.\n"
+                f"- Rules: Always calculate user age, scheme validity, and deadlines using {current_year} and {current_date_str}.\n"
+                f"- For example: A person born in 2008 is currently 18 years old in {current_year}. Never assume it is 2024 or any past year."
+            )
+        }
+    ]
+
     for msg in history:
         messages.append({"role": msg["role"], "content": msg["content"]})
     

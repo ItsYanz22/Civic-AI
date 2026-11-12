@@ -1,6 +1,7 @@
 import os
 import json
 import httpx
+from datetime import datetime
 from typing import Dict, Any, List
 from pydantic import ValidationError
 from fastapi import HTTPException
@@ -11,7 +12,28 @@ from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent"
+GEMINI_MODELS = [
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash"
+]
+
+def _get_system_instruction() -> dict:
+    now = datetime.now()
+    current_date_str = now.strftime("%B %d, %Y")
+    current_year = now.year
+    return {
+        "parts": [{
+            "text": (
+                f"You are CivicAI, an intelligent and accurate public service assistant.\n"
+                f"CURRENT TEMPORAL ANCHOR & METRICS:\n"
+                f"- Today's date: {current_date_str}.\n"
+                f"- Current Year: {current_year}.\n"
+                f"- Temporal Rules: Always calculate the user's age, deadlines, and scheme eligibility relative to {current_year} and {current_date_str}.\n"
+                f"- For example: A person born in 2008 is 18 years old in {current_year}. NEVER assume the current year is 2024 or any other past year."
+            )
+        }]
+    }
 
 class GeminiProvider(AIProvider):
     def __init__(self):
@@ -21,7 +43,34 @@ class GeminiProvider(AIProvider):
                 status_code=400, 
                 detail="Gemini API Key is missing. Please set GEMINI_API_KEY in .env to use the Gemini provider."
             )
-            
+
+    async def _post_with_fallback(self, client: httpx.AsyncClient, payload: dict) -> dict:
+        # Inject system temporal instruction into every request
+        if "system_instruction" not in payload:
+            payload["system_instruction"] = _get_system_instruction()
+
+        last_error = None
+        for model in GEMINI_MODELS:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.api_key}"
+            try:
+                res = await client.post(url, json=payload)
+                if res.status_code == 404:
+                    logger.warning(f"Model {model} returned 404, attempting fallback to next model...")
+                    continue
+                res.raise_for_status()
+                return res.json()
+            except httpx.HTTPStatusError as e:
+                last_error = e
+                if e.response.status_code == 404:
+                    continue
+                raise
+            except Exception as e:
+                last_error = e
+                raise
+        if last_error:
+            raise last_error
+        raise RuntimeError("No Gemini models succeeded.")
+
     async def generate_json(self, prompt: str) -> Dict[str, Any]:
         full_prompt = (
             f"{prompt}\n\n"
@@ -41,11 +90,8 @@ class GeminiProvider(AIProvider):
         
         async with httpx.AsyncClient(timeout=120.0) as client:
             try:
-                res = await client.post(f"{GEMINI_API_URL}?key={self.api_key}", json=payload)
-                res.raise_for_status()
-                data = res.json()
+                data = await self._post_with_fallback(client, payload)
                 
-                # Extract text across all parts (handles thinking parts or split text)
                 candidates = data.get("candidates", [])
                 if not candidates:
                     raise ValueError("No candidates returned by Gemini API.")
@@ -54,7 +100,6 @@ class GeminiProvider(AIProvider):
                 if not result_text:
                     raise ValueError("Empty response text from Gemini API.")
                 
-                # Attempt to parse and validate
                 parsed = _repair_and_parse_json(result_text)
                 AnalyzeResponseSchema(**parsed)
                 return parsed
@@ -70,7 +115,6 @@ class GeminiProvider(AIProvider):
                 raise HTTPException(status_code=500, detail=err_detail)
 
     async def chat(self, history: List[Dict[str, str]], new_message: str) -> str:
-        # Convert history format
         contents = []
         for msg in history:
             role = "user" if msg["role"] == "user" else "model"
@@ -90,9 +134,7 @@ class GeminiProvider(AIProvider):
         
         async with httpx.AsyncClient(timeout=120.0) as client:
             try:
-                res = await client.post(f"{GEMINI_API_URL}?key={self.api_key}", json=payload)
-                res.raise_for_status()
-                data = res.json()
+                data = await self._post_with_fallback(client, payload)
                 candidates = data.get("candidates", [])
                 if not candidates:
                     raise ValueError("No candidates returned by Gemini API.")

@@ -18,3 +18,7 @@ cloudinary>=1.41.0,<2
 structlog>=24.4,<25
 snowflake-connector-python>=3.7.0
 
+# Speech & Audio
+faster-whisper>=1.0,<2
+gTTS>=2.5,<3
+soundfile>=0.12,<1

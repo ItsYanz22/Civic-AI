@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks
 from app.services.document_parser import parse_document
 from app.services.cloudinary_service import upload_document
@@ -48,9 +49,18 @@ async def analyze_document(
             detail="Could not extract any readable text from the document. Please provide a clear PDF or image."
         )
 
-    # 3. Construct prompt
+    # 3. Construct prompt with strict temporal grounding
+    now = datetime.now()
+    current_date_str = now.strftime("%B %d, %Y")
+    current_year = now.year
+
     prompt = f"""
     You are CivicAI, a helpful public service assistant. A user has uploaded an official document.
+    
+    CURRENT DATE & TIME METRICS:
+    - Today's Date: {current_date_str} (Current Year: {current_year}).
+    - Temporal Rules: Always calculate the user's age, deadlines, and current eligibility relative to {current_year} and {current_date_str}. For example, someone born in 2008 is 18 years old in 2026. Never assume it is 2024 or any past year.
+    
     Analyze the following extracted text from the document.
     
     Document Text:
@@ -60,7 +70,7 @@ async def analyze_document(
     
     Perform the following tasks:
     1. Explain what this document is and what it says in plain language.
-    2. Assess the user's eligibility for whatever scheme or action is mentioned.
+    2. Assess the user's eligibility for whatever scheme or action is mentioned based on their current age in {current_year} and criteria.
     3. Provide a step-by-step checklist of actions the user needs to take (with deadlines if applicable).
     4. Detect any missing documents that the user still needs to provide.
     
@@ -102,4 +112,3 @@ async def analyze_document(
     result["document_url"] = upload_result.get("url") if upload_result else None
 
     return result
-
