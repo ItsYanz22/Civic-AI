@@ -138,6 +138,17 @@
   color: var(--seal-600);
   opacity: 0.9;
   transform: rotate(-9deg);
+  transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+  animation: sealFloat 6s ease-in-out infinite alternate;
+}
+
+.doc-seal:hover {
+  transform: rotate(0deg) scale(1.08);
+}
+
+@keyframes sealFloat {
+  0% { transform: rotate(-9deg) translateY(0); }
+  100% { transform: rotate(-6deg) translateY(-4px); }
 }
 
 @media (max-width: 900px) {

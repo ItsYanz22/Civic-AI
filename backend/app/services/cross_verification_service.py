@@ -23,13 +23,23 @@ from app.services.gemma_client import _repair_and_parse_json
 logger = get_logger(__name__)
 
 GEMINI_MODELS = [
-    "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
-    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
 ]
 
-OLLAMA_URL = "http://localhost:11434/api/generate"
-OLLAMA_MODEL = "gemma4:latest"
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", settings.OLLAMA_HOST or "http://localhost:11434").rstrip("/")
+OLLAMA_URL = f"{OLLAMA_HOST}/api/generate"
+CANDIDATE_MODELS = list(dict.fromkeys([
+    os.getenv("OLLAMA_MODEL", settings.OLLAMA_MODEL or "gemma"),
+    "gemma",
+    "gemma:latest",
+    "gemma4:latest",
+    "gemma:4",
+    "gemma2",
+]))
 
 
 def _normalize_status(raw_status: str) -> str:
@@ -111,7 +121,8 @@ You MUST output ONLY a valid raw JSON object (no markdown block, no preamble, no
 
 
 async def _call_gemini_cross_verify(prompt: str) -> Dict[str, Any]:
-    api_key = settings.GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY")
+    raw_key = settings.GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY", "")
+    api_key = raw_key.strip("\"' \r\n\t")
     if not api_key:
         raise HTTPException(
             status_code=400,
@@ -165,22 +176,30 @@ async def _call_gemini_cross_verify(prompt: str) -> Dict[str, Any]:
 
 async def _call_gemma_cross_verify(prompt: str) -> Dict[str, Any]:
     async with httpx.AsyncClient(timeout=120.0) as client:
-        try:
-            res = await client.post(
-                OLLAMA_URL,
-                json={
-                    "model": OLLAMA_MODEL,
-                    "prompt": prompt,
-                    "stream": False,
-                    "format": "json",
-                },
-            )
-            res.raise_for_status()
-            text = res.json().get("response", "")
-            return _repair_and_parse_json(text)
-        except Exception as e:
-            logger.error(f"Local Gemma cross-verify failed: {e}")
-            raise HTTPException(status_code=500, detail=f"Local Gemma AI generation failed: {str(e)}")
+        for model in CANDIDATE_MODELS:
+            try:
+                res = await client.post(
+                    OLLAMA_URL,
+                    json={
+                        "model": model,
+                        "prompt": prompt,
+                        "stream": False,
+                        "format": "json",
+                    },
+                )
+                if res.status_code == 404:
+                    logger.warning(f"Ollama cross-verify model '{model}' not found, trying next...")
+                    continue
+                res.raise_for_status()
+                text = res.json().get("response", "")
+                return _repair_and_parse_json(text)
+            except HTTPException:
+                raise
+            except Exception as e:
+                logger.warning(f"Gemma cross-verify attempt with '{model}' failed: {e}")
+                continue
+
+    raise HTTPException(status_code=500, detail="Local Gemma cross-verification failed across all candidate models. Ensure 'ollama serve' is running.")
 
 
 async def cross_verify_guidelines_and_form(

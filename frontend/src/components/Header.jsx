@@ -19,6 +19,7 @@ export default function Header() {
           <a href="#how">How it works</a>
           <a href="#features">What it does</a>
           <a href="#demo">See it in action</a>
+          <a href="#assistant">AI Assistant</a>
           <a href="#impact">Who it's for</a>
         </nav>
 

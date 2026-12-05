@@ -1,6 +1,15 @@
 import { useState, useRef, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import ReactMarkdown from 'react-markdown'
+import { getApiUrl, parseResponse, logError } from '../config.js'
+import {
+  IconCpu,
+  IconCloud,
+  IconMicrophone,
+  IconVolume,
+  IconSpinner,
+  IconAlertTriangle,
+} from './Icons.jsx'
 
 export default function ChatPanel({ sessionId, provider, currentLanguage }) {
   const [messages, setMessages] = useState([])
@@ -10,18 +19,90 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
   const [isRecording, setIsRecording] = useState(false)
   const [speechError, setSpeechError] = useState('')
   const [synthesizingIds, setSynthesizingIds] = useState(new Set())
+  const [recordingSeconds, setRecordingSeconds] = useState(0)
   
+  const recognitionRef = useRef(null)
   const mediaRecorderRef = useRef(null)
   const audioChunksRef = useRef([])
+  const recordTimerRef = useRef(null)
 
   // Show a warning if we are not in a secure context (which blocks the mic)
   useEffect(() => {
     if (window.isSecureContext === false && window.location.hostname !== 'localhost') {
-      setSpeechError('Warning: Microphone requires a secure HTTPS context.')
+      setSpeechError('Microphone requires a secure HTTPS context or localhost.')
     }
   }, [])
 
+  // Timer for active recording
+  useEffect(() => {
+    if (isRecording) {
+      setRecordingSeconds(0)
+      recordTimerRef.current = setInterval(() => {
+        setRecordingSeconds(prev => prev + 1)
+      }, 1000)
+    } else {
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current)
+    }
+    return () => {
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current)
+    }
+  }, [isRecording])
+
   const startRecording = async () => {
+    if (isRecording) return
+    setSpeechError('')
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (SpeechRecognition) {
+      try {
+        const recognition = new SpeechRecognition()
+        recognitionRef.current = recognition
+        recognition.continuous = false
+        recognition.interimResults = true
+
+        const langMap = {
+          Hindi: 'hi-IN',
+          Bengali: 'bn-IN',
+          Odia: 'or-IN',
+          English: 'en-IN'
+        }
+        recognition.lang = langMap[currentLanguage] || 'en-IN'
+
+        recognition.onstart = () => {
+          setIsRecording(true)
+        }
+
+        recognition.onresult = (event) => {
+          let transcript = ''
+          for (let i = 0; i < event.results.length; i++) {
+            transcript += event.results[i][0].transcript
+          }
+          if (transcript) {
+            setInput(transcript)
+          }
+        }
+
+        recognition.onerror = (e) => {
+          logError('Speech recognition error:', e.error)
+          setIsRecording(false)
+          if (e.error === 'not-allowed') {
+            setSpeechError('Microphone access was denied. Please allow microphone permissions.')
+          } else if (e.error !== 'no-speech') {
+            setSpeechError(`Voice input: ${e.error}`)
+          }
+        }
+
+        recognition.onend = () => {
+          setIsRecording(false)
+        }
+
+        recognition.start()
+        return
+      } catch (err) {
+        logError('Failed SpeechRecognition init, falling back to MediaRecorder:', err)
+      }
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       const mediaRecorder = new MediaRecorder(stream)
@@ -38,32 +119,29 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
         stream.getTracks().forEach(track => track.stop())
         const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' })
         
-        if (audioBlob.size < 100) {
-          setSpeechError('Recording too short or empty.')
+        if (audioBlob.size < 200) {
+          setSpeechError('Recording was too short. Please speak clearly.')
           return
         }
 
-        setSpeechError('')
         const formData = new FormData()
         formData.append('file', audioBlob, 'voice.webm')
-        formData.append('language', currentLanguage)
+        formData.append('language', currentLanguage || 'English')
 
         try {
-          const res = await fetch('/api/v1/speech/transcribe', {
+          const res = await fetch(getApiUrl('/api/v1/speech/transcribe'), {
             method: 'POST',
             body: formData
           })
-          if (!res.ok) {
-            const errData = await res.json().catch(() => ({}))
-            throw new Error(errData?.detail || 'Transcription failed')
-          }
-          const data = await res.json()
-          if (data.text) {
+          const { ok, data } = await parseResponse(res)
+          if (ok && data?.text) {
             setInput(prev => prev + (prev ? ' ' : '') + data.text)
+          } else {
+            setSpeechError(data?.error?.message || data?.detail || 'Voice transcription failed')
           }
         } catch (err) {
-          console.error(err)
-          setSpeechError(err.message)
+          logError('Server STT error:', err)
+          setSpeechError('Voice transcription could not be completed.')
         }
       }
 
@@ -71,16 +149,36 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
       setIsRecording(true)
       setSpeechError('')
     } catch (err) {
-      console.error(err)
-      setSpeechError(`Error: ${err.message}`)
+      logError('Microphone error:', err)
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        setSpeechError('Microphone access was denied. Please allow microphone access in your browser.')
+      } else {
+        setSpeechError(`Microphone error: ${err.message}`)
+      }
       setIsRecording(false)
     }
   }
 
   const stopRecording = () => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop()
+      } catch (e) {
+        /* ignore */
+      }
+    }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
       mediaRecorderRef.current.stop()
-      setIsRecording(false)
+    }
+    setIsRecording(false)
+  }
+
+  const toggleRecording = (e) => {
+    e.preventDefault()
+    if (isRecording) {
+      stopRecording()
+    } else {
+      startRecording()
     }
   }
 
@@ -90,17 +188,53 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
       next.add(idx)
       return next
     })
+
+    const plainText = text.replace(/[#*`_~[\]()]/g, '').trim()
+
+    // 1. Browser SpeechSynthesis (instant, offline)
+    if (window.speechSynthesis) {
+      try {
+        window.speechSynthesis.cancel()
+        const utterance = new SpeechSynthesisUtterance(plainText)
+        const langMap = {
+          Hindi: 'hi-IN',
+          Bengali: 'bn-IN',
+          Odia: 'or-IN',
+          English: 'en-IN'
+        }
+        utterance.lang = langMap[currentLanguage] || 'en-IN'
+        utterance.rate = 0.95
+        utterance.onend = () => {
+          setSynthesizingIds(prev => {
+            const next = new Set(prev)
+            next.delete(idx)
+            return next
+          })
+        }
+        utterance.onerror = () => {
+          setSynthesizingIds(prev => {
+            const next = new Set(prev)
+            next.delete(idx)
+            return next
+          })
+        }
+        window.speechSynthesis.speak(utterance)
+        return
+      } catch (err) {
+        logError('SpeechSynthesis error:', err)
+      }
+    }
     
+    // 2. Server audio synthesis fallback
     try {
-      const res = await fetch('/api/v1/speech/synthesize', {
+      const res = await fetch(getApiUrl('/api/v1/speech/synthesize'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, language: currentLanguage })
+        body: JSON.stringify({ text: plainText, language: currentLanguage || 'English' })
       })
       
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}))
-        throw new Error(errData?.detail || 'Synthesis failed')
+        throw new Error('Server synthesis unavailable')
       }
       
       const blob = await res.blob()
@@ -109,12 +243,23 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
       
       audio.onended = () => {
         URL.revokeObjectURL(url)
+        setSynthesizingIds(prev => {
+          const next = new Set(prev)
+          next.delete(idx)
+          return next
+        })
+      }
+      audio.onerror = () => {
+        setSynthesizingIds(prev => {
+          const next = new Set(prev)
+          next.delete(idx)
+          return next
+        })
       }
       await audio.play()
     } catch (err) {
-      console.error("Playback error:", err)
-      setSpeechError(`Audio playback error: ${err.message}`)
-    } finally {
+      logError('Server TTS playback error:', err)
+      setSpeechError('Audio readout failed.')
       setSynthesizingIds(prev => {
         const next = new Set(prev)
         next.delete(idx)
@@ -133,26 +278,29 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
     setLoading(true)
 
     try {
-      // NOTE: Added language field here so Phase 1 updates will receive it
-      const res = await fetch('/api/v1/chat', {
+      const res = await fetch(getApiUrl('/api/v1/chat'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ session_id: sessionId, message: userMsg, provider: provider, language: currentLanguage })
+        body: JSON.stringify({ 
+          session_id: sessionId, 
+          message: userMsg, 
+          provider: provider || 'gemini', 
+          language: currentLanguage || 'English' 
+        })
       })
 
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}))
-        const errorMsg = errData?.error?.message || errData?.detail || 'Chat request failed'
+      const { ok, data } = await parseResponse(res)
+      if (!ok) {
+        const errorMsg = data?.error?.message || data?.detail || 'Chat request failed.'
         throw new Error(errorMsg)
       }
-      const data = await res.json()
       
       setMessages(prev => [...prev, { role: 'assistant', content: data.reply }])
     } catch (err) {
-      console.error(err)
-      setMessages(prev => [...prev, { role: 'system', content: `Error: ${err.message}` }])
+      logError('Chat error:', err)
+      setMessages(prev => [...prev, { role: 'system', content: `Unable to receive response: ${err.message}` }])
     } finally {
       setLoading(false)
     }
@@ -160,15 +308,49 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
 
   return (
     <div className="chat-panel" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      <h3 style={{ marginTop: 0, marginBottom: '1rem', fontSize: '1.1rem' }}>Ask a follow-up question</h3>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+        <h3 style={{ margin: 0, fontSize: '1.1rem' }}>Official Document Follow-Up</h3>
+        <span style={{ fontSize: '12px', color: '#64748b', background: '#f1f5f9', padding: '4px 10px', borderRadius: '12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+          {provider === 'gemma-local' ? <IconCpu size={12} /> : <IconCloud size={12} />}
+          <span>{provider === 'gemma-local' ? 'Gemma 4 Local' : 'Gemini Cloud'}</span>
+        </span>
+      </div>
       
       {speechError && (
-        <div style={{ color: '#ef4444', fontSize: '0.85rem', marginBottom: '0.5rem', fontWeight: 500 }}>{speechError}</div>
+        <div style={{ color: '#ef4444', fontSize: '0.85rem', marginBottom: '0.5rem', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <IconAlertTriangle size={15} />
+          <span>{speechError}</span>
+        </div>
+      )}
+
+      {isRecording && (
+        <motion.div 
+          initial={{ opacity: 0, y: -6 }}
+          animate={{ opacity: 1, y: 0 }}
+          style={{ 
+            display: 'flex', 
+            alignItems: 'center', 
+            gap: '8px', 
+            padding: '6px 12px', 
+            background: '#fee2e2', 
+            border: '1px solid #f87171',
+            borderRadius: '16px', 
+            color: '#991b1b', 
+            fontSize: '13px', 
+            marginBottom: '0.75rem',
+            width: 'fit-content'
+          }}
+        >
+          <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', background: '#dc2626', animation: 'pulse 1s infinite' }} />
+          <span>Listening ({recordingSeconds}s) — Click mic to finish</span>
+        </motion.div>
       )}
 
       <div className="chat-messages" style={{ flex: 1, overflowY: 'auto', minHeight: '200px', maxHeight: '400px', marginBottom: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
         {messages.length === 0 ? (
-          <p style={{ color: '#64748b', fontStyle: 'italic', fontSize: '0.9rem' }}>No messages yet. Ask something about the document!</p>
+          <p style={{ color: '#64748b', fontStyle: 'italic', fontSize: '0.9rem' }}>
+            No questions logged yet. Ask specific questions about clause requirements, exemptions, or deadlines.
+          </p>
         ) : (
           <AnimatePresence>
             {messages.map((m, idx) => (
@@ -194,19 +376,22 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
                   m.content
                 )}
                 
-                {/* Custom TTS Listen Button for assistant replies */}
+                {/* Official TTS Audio Playback Button */}
                 {m.role === 'assistant' && (
                   <button 
+                    type="button"
                     onClick={() => playSynthesizedSpeech(m.content, idx)}
                     disabled={synthesizingIds.has(idx)}
-                    title="Listen aloud"
+                    title="Listen aloud (Text-to-Speech)"
+                    aria-label="Listen aloud"
                     style={{
                       background: 'none', border: 'none', cursor: synthesizingIds.has(idx) ? 'wait' : 'pointer', padding: '4px',
                       position: 'absolute', right: '-30px', top: '50%', transform: 'translateY(-50%)',
-                      opacity: synthesizingIds.has(idx) ? 0.3 : 0.6
+                      opacity: synthesizingIds.has(idx) ? 0.3 : 0.7,
+                      color: 'var(--ink-700)'
                     }}
                   >
-                    {synthesizingIds.has(idx) ? '⏳' : '🔊'}
+                    {synthesizingIds.has(idx) ? <IconSpinner size={15} /> : <IconVolume size={15} />}
                   </button>
                 )}
               </motion.div>
@@ -235,33 +420,34 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
           type="text"
           value={input}
           onChange={e => setInput(e.target.value)}
-          placeholder="Ask a question..."
+          placeholder="Ask a question about this document..."
           style={{ flex: 1, padding: '0.75rem', borderRadius: '24px', border: '1px solid #cbd5e1' }}
           disabled={loading}
+          aria-label="Ask document question"
         />
         
-        {/* Push-to-Talk Mic Button */}
-        {navigator.mediaDevices && navigator.mediaDevices.getUserMedia && (
-          <motion.button
-            type="button"
-            onMouseDown={startRecording}
-            onMouseUp={stopRecording}
-            onMouseLeave={stopRecording}
-            onTouchStart={startRecording}
-            onTouchEnd={stopRecording}
-            className={`mic-btn ${isRecording ? 'listening' : ''}`}
-            title="Hold to dictate message"
-            style={{
-              width: '40px', height: '40px', borderRadius: '50%', border: 'none', 
-              background: isRecording ? '#ef4444' : '#f1f5f9', color: isRecording ? 'white' : 'black',
-              cursor: 'pointer',
-              display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.2rem',
-              userSelect: 'none', WebkitUserSelect: 'none'
-            }}
-          >
-            🎤
-          </motion.button>
-        )}
+        {/* Click-or-Hold Push-to-Talk Mic Button */}
+        <motion.button
+          type="button"
+          onClick={toggleRecording}
+          className={`mic-btn ${isRecording ? 'listening' : ''}`}
+          title={isRecording ? 'Click to stop dictating' : 'Click to dictate message (Voice)'}
+          aria-label={isRecording ? 'Stop voice recording' : 'Start voice input'}
+          whileHover={{ scale: 1.08 }}
+          whileTap={{ scale: 0.92 }}
+          style={{
+            width: '42px', height: '42px', borderRadius: '50%', border: 'none', 
+            background: isRecording ? '#dc2626' : 'var(--paper-100, #f1ead8)', 
+            color: isRecording ? 'white' : 'var(--ink-900, #1c2a48)',
+            cursor: 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            userSelect: 'none', WebkitUserSelect: 'none',
+            boxShadow: isRecording ? '0 0 12px rgba(220, 38, 38, 0.4)' : 'none',
+            transition: 'background 0.2s ease'
+          }}
+        >
+          <IconMicrophone size={18} />
+        </motion.button>
 
         <motion.button 
           whileHover={{ scale: 1.05 }}
@@ -269,6 +455,7 @@ export default function ChatPanel({ sessionId, provider, currentLanguage }) {
           type="submit" 
           disabled={loading || !input.trim()}
           className="chat-btn-send"
+          aria-label="Send message"
           style={{ padding: '0.75rem 1.25rem', borderRadius: '24px', cursor: 'pointer' }}
         >
           Send

@@ -7,20 +7,34 @@ environment or a ``.env`` file.
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-load_dotenv()
+_backend_dir = Path(__file__).resolve().parents[2]
+_root_dir = Path(__file__).resolve().parents[3]
+
+# Load from all possible .env locations so keys are never missed regardless of where uvicorn is started
+load_dotenv(_root_dir / ".env", override=False)
+load_dotenv(_backend_dir / ".env", override=False)
+load_dotenv(override=False)
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(
+            str(_root_dir / ".env"),
+            str(_backend_dir / ".env"),
+            ".env",
+            "../.env",
+            "backend/.env",
+        ),
         env_file_encoding="utf-8",
-        case_sensitive=True,
+        case_sensitive=False,
         extra="ignore",
     )
 
@@ -42,10 +56,16 @@ class Settings(BaseSettings):
 
     # --- AI Providers -----------------------------------------------------
     GEMINI_API_KEY: str = ""
+    OLLAMA_HOST: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "gemma"
 
     @property
     def gemini_configured(self) -> bool:
         return bool(self.GEMINI_API_KEY.strip())
+
+    @property
+    def ollama_configured(self) -> bool:
+        return bool(self.OLLAMA_HOST.strip())
 
     # --- Cloudinary (original document storage) ---------------------------
     CLOUDINARY_CLOUD_NAME: str = ""

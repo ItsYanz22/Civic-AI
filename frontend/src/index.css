@@ -130,3 +130,39 @@ button {
   background-position: center;
   background-color: var(--ink-900);
 }
+
+/* ============================================================
+   Interactive Box Enlargement on Hover
+   Boxes smoothly expand on hover to provide clear visual feedback
+   ============================================================ */
+.feature-card,
+.how-step,
+.doc-card,
+.assistant-card,
+.result-block,
+.guideline-card,
+.req-item,
+.sample-pill-btn,
+.demo-result,
+.assistant-response-card {
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.28s ease, border-color 0.28s ease !important;
+}
+
+.feature-card:hover,
+.how-step:hover,
+.doc-card:hover,
+.assistant-card:hover,
+.result-block:hover,
+.guideline-card:hover,
+.req-item:hover,
+.assistant-response-card:hover {
+  transform: translateY(-4px) scale(1.025);
+  box-shadow: 0 14px 34px rgba(28, 42, 72, 0.12) !important;
+  z-index: 5;
+}
+
+.sample-pill-btn:hover {
+  transform: translateY(-2px) scale(1.05) !important;
+  box-shadow: 0 4px 12px rgba(226, 147, 46, 0.2) !important;
+}
+

@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
+import { getApiUrl, parseResponse, logError, logWarn } from '../config.js'
 import './GuidelinesPanel.css'
 
 const containerVariants = {
@@ -56,10 +57,10 @@ export default function GuidelinesPanel({ initialSession, onSwitchToDocument }) 
 
   // Fetch sample presets
   useEffect(() => {
-    fetch('/api/v1/guidelines/samples')
+    fetch(getApiUrl('/api/v1/guidelines/samples'))
       .then(res => res.ok ? res.json() : [])
       .then(data => setPresets(data))
-      .catch(err => console.warn('Could not load guidelines sample presets:', err))
+      .catch(err => logWarn('Could not load guidelines sample presets:', err))
   }, [])
 
   // Handle Preset selection
@@ -155,22 +156,24 @@ export default function GuidelinesPanel({ initialSession, onSwitchToDocument }) 
     }
 
     try {
-      const res = await fetch('/api/v1/guidelines/cross-verify', {
+      const res = await fetch(getApiUrl('/api/v1/guidelines/cross-verify'), {
         method: 'POST',
         body: formData,
       })
 
-      if (!res.ok) {
-        const errData = await res.json()
-        const msg = errData?.error?.message || errData?.detail || 'Cross-verification failed'
+      const { ok, data } = await parseResponse(res)
+      if (!ok) {
+        const msg = data?.error?.message || data?.detail || 'Cross-verification failed'
+        if (msg.includes('GEMINI_API_KEY') || msg.includes('Key is missing')) {
+          throw new Error('Gemini API key is not configured in .env. Please set GEMINI_API_KEY or select Local (Gemma 4).')
+        }
         throw new Error(msg)
       }
 
-      const data = await res.json()
       setReport(data)
       setStatus('done')
     } catch (err) {
-      console.error(err)
+      logError(err)
       setErrorMsg(err.message)
       setStatus('error')
     }

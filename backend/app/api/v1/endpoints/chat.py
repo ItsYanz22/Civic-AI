@@ -1,3 +1,5 @@
+import uuid
+from typing import Optional
 from fastapi import APIRouter, HTTPException, BackgroundTasks
 from pydantic import BaseModel
 from app.core.state import session_store
@@ -11,7 +13,7 @@ router = APIRouter()
 
 
 class ChatRequest(BaseModel):
-    session_id: str
+    session_id: Optional[str] = None
     message: str
     provider: str = "gemma-local"
     language: str = "English"
@@ -19,17 +21,16 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     reply: str
+    session_id: str
 
 
 @router.post("", response_model=ChatResponse)
 async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
-    session_id = request.session_id
+    session_id = request.session_id or str(uuid.uuid4())
 
+    # If this is a direct conversational query without prior document upload, initialize conversation history
     if session_id not in session_store:
-        raise HTTPException(
-            status_code=404, 
-            detail="Session not found or expired. Please upload and analyze a document first."
-        )
+        session_store[session_id] = []
 
     history = session_store[session_id]
     ai_service = get_provider(request.provider)
@@ -46,7 +47,7 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
         background_tasks.add_task(log_chat_message, session_id, "user", request.message)
         background_tasks.add_task(log_chat_message, session_id, "assistant", reply)
 
-        return ChatResponse(reply=reply)
+        return ChatResponse(reply=reply, session_id=session_id)
 
     except HTTPException as he:
         raise he
@@ -56,4 +57,3 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
             status_code=500, 
             detail=f"Failed to generate chat response: {str(e)}"
         )
-

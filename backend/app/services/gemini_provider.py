@@ -15,7 +15,9 @@ logger = get_logger(__name__)
 GEMINI_MODELS = [
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
-    "gemini-3.8-flash"
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
 ]
 
 def _get_system_instruction() -> dict:
@@ -37,7 +39,8 @@ def _get_system_instruction() -> dict:
 
 class GeminiProvider(AIProvider):
     def __init__(self):
-        self.api_key = settings.GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY")
+        raw_key = settings.GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY", "")
+        self.api_key = raw_key.strip("\"' \r\n\t")
         if not self.api_key:
             raise HTTPException(
                 status_code=400, 
